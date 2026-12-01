@@ -4,13 +4,7 @@
  *   - 締め切り日時に closeEntry() が動く時間トリガーを登録し直す
  */
 function scheduleDeadline() {
-  const deadline = new Date(CONFIG.DEADLINE);
-  if (isNaN(deadline.getTime())) {
-    throw new Error('CONFIG.DEADLINE の書き方が正しくありません: ' + CONFIG.DEADLINE);
-  }
-  if (deadline <= new Date()) {
-    throw new Error('CONFIG.DEADLINE が過去の日時です: ' + CONFIG.DEADLINE);
-  }
+  const deadline = getDeadline_();
 
   // 前に登録した締め切りトリガーが残っていると二重に動くので、先に消す
   ScriptApp.getProjectTriggers()
@@ -48,6 +42,18 @@ function setClosedMessage_(form) {
   } catch (err) {
     console.warn('締め切り後の文面を設定できませんでした（標準の文面が表示されます）: ' + err);
   }
+}
+
+/** CONFIG.DEADLINE を Date にして返す。書き方が正しくないときや過去の日時のときはエラーにする。 */
+function getDeadline_() {
+  const deadline = new Date(CONFIG.DEADLINE);
+  if (isNaN(deadline.getTime())) {
+    throw new Error('CONFIG.DEADLINE の書き方が正しくありません: ' + CONFIG.DEADLINE);
+  }
+  if (deadline <= new Date()) {
+    throw new Error('CONFIG.DEADLINE が過去の日時です: ' + CONFIG.DEADLINE);
+  }
+  return deadline;
 }
 
 /** setup() で作ったフォームを開く。 */
