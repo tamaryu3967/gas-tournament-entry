@@ -1,21 +1,23 @@
 /**
  * フォームが送信されたときに動く（setup() で登録したトリガーから呼ばれる）。
- * 受付番号を振って「エントリー一覧」に記録し、代表者にメールを送る。
- * すでに受付済みのエントリーとチーム名かメールアドレスが同じなら「重複」として記録する。
+ * 受付番号を振り、状態（受付済・重複・キャンセル待ち・締切後）を判定して
+ * 「エントリー一覧」に記録し、代表者に状態に合ったメールを送る。
  * @param {GoogleAppsScript.Events.SheetsOnFormSubmit} e フォーム送信イベント
  */
 function onEntrySubmit(e) {
   const entry = readEntry_(e.namedValues);
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.ENTRY_SHEET_NAME);
 
-  // 同時に送信されても受付番号が重ならず、重複も見逃さないよう、
-  // 「重複チェック → 採番 → 記録」はロックの中でまとめて行う
+  // 同時に送信されても受付番号や定員の数え方がずれないよう、
+  // 「判定 → 採番 → 記録」はロックの中でまとめて行う
   const lock = LockService.getScriptLock();
   lock.waitLock(30 * 1000); // 最大30秒待つ
   let row;
-  let duplicate;
+  let result;
   try {
-    duplicate = findDuplicate_(sheet, entry);
+    // getValues() は2次元配列（行の配列）を返す。slice(1) で見出し行を除く
+    const rows = sheet.getDataRange().getValues().slice(1);
+    result = judgeEntry_(rows, entry);
     entry.id = nextEntryId_(sheet);
 
     sheet.appendRow([
@@ -27,7 +29,7 @@ function onEntrySubmit(e) {
       asText_(entry.discordId),
       asText_(entry.members),
       asText_(entry.note),
-      duplicate ? STATUS.DUPLICATE : STATUS.ACCEPTED,
+      result.status,
       '未送信',
     ]);
     row = sheet.getLastRow();
@@ -35,32 +37,61 @@ function onEntrySubmit(e) {
     lock.releaseLock();
   }
 
-  let mailStatus;
-  if (duplicate) {
-    // 重複の理由はセルのメモに残す（「状態」セルにマウスを乗せると見える）
-    const statusCell = sheet.getRange(row, ENTRY_HEADERS.indexOf('状態') + 1);
-    statusCell.setNote(`${duplicate.id} と${duplicate.reason}が重複`);
-    mailStatus = sendDuplicateMail_(entry, duplicate);
-  } else {
-    mailStatus = sendConfirmationMail_(entry);
+  // 理由はセルのメモに残す（「状態」セルにマウスを乗せると見える）
+  if (result.note) {
+    sheet.getRange(row, ENTRY_HEADERS.indexOf('状態') + 1).setNote(result.note);
   }
+  const mailStatus = sendResultMail_(entry, result);
   sheet.getRange(row, ENTRY_HEADERS.indexOf('確認メール') + 1).setValue(mailStatus);
 }
 
 /**
- * 受付済みのエントリーの中から、チーム名かメールアドレスが同じものを探す。
+ * エントリーの状態を判定する。上から順に調べ、最初に当てはまったものに決まる。
+ *   1. 締め切りを過ぎている → 締切後
+ *   2. チーム名かメールアドレスが同じエントリーがある → 重複
+ *   3. 受付済のチームが定員に達している → キャンセル待ち
+ *   4. どれでもない → 受付済
+ * 戻り値は { status, note, duplicate, waitlistNo } のうち必要なものを入れたオブジェクト。
+ */
+function judgeEntry_(rows, entry) {
+  if (entry.submittedAt > new Date(CONFIG.DEADLINE)) {
+    return { status: STATUS.LATE, note: '締め切り後に届いた送信' };
+  }
+
+  const duplicate = findDuplicate_(rows, entry);
+  if (duplicate) {
+    return {
+      status: STATUS.DUPLICATE,
+      note: `${duplicate.id} と${duplicate.reason}が重複`,
+      duplicate: duplicate,
+    };
+  }
+
+  if (countStatus_(rows, STATUS.ACCEPTED) >= CONFIG.CAPACITY) {
+    const waitlistNo = countStatus_(rows, STATUS.WAITLIST) + 1;
+    return {
+      status: STATUS.WAITLIST,
+      note: `キャンセル待ち ${waitlistNo} 番目`,
+      waitlistNo: waitlistNo,
+    };
+  }
+
+  return { status: STATUS.ACCEPTED };
+}
+
+/**
+ * 受付済・キャンセル待ちのエントリーの中から、チーム名かメールアドレスが同じものを探す。
  * 見つかれば { id: 受付番号, reason: 'チーム名' または 'メールアドレス' }、なければ null を返す。
  */
-function findDuplicate_(sheet, entry) {
+function findDuplicate_(rows, entry) {
   const col = (header) => ENTRY_HEADERS.indexOf(header);
-  // getValues() は2次元配列（行の配列）を返す。slice(1) で見出し行を除く
-  const rows = sheet.getDataRange().getValues().slice(1);
   const teamKey = normalize_(entry.teamName);
   const emailKey = normalize_(entry.email);
 
   for (const r of rows) {
-    if (r[col('状態')] !== STATUS.ACCEPTED) {
-      continue; // 重複として記録した行は比べない
+    const status = r[col('状態')];
+    if (status !== STATUS.ACCEPTED && status !== STATUS.WAITLIST) {
+      continue; // 重複・締切後として記録した行は比べない
     }
     if (normalize_(r[col('チーム名')]) === teamKey) {
       return { id: r[col('受付番号')], reason: 'チーム名' };
@@ -70,6 +101,12 @@ function findDuplicate_(sheet, entry) {
     }
   }
   return null;
+}
+
+/** 「状態」列が status の行を数える。 */
+function countStatus_(rows, status) {
+  const col = ENTRY_HEADERS.indexOf('状態');
+  return rows.filter((r) => r[col] === status).length;
 }
 
 /**
@@ -111,58 +148,6 @@ function readEntry_(namedValues) {
     members: get(q.MEMBERS),
     note: get(q.NOTE),
   };
-}
-
-/** 受付確認メールを送る。結果（'送信済' / '送信失敗'）を返す。 */
-function sendConfirmationMail_(entry) {
-  const subject = `【${CONFIG.TOURNAMENT_NAME}】エントリー受付のお知らせ（${entry.id}）`;
-  const body = [
-    `${entry.leaderName} 様`,
-    '',
-    `${CONFIG.TOURNAMENT_NAME} へのエントリーを受け付けました。`,
-    '',
-    `受付番号：${entry.id}`,
-    `チーム名：${entry.teamName}`,
-    `代表者のDiscord ID：${entry.discordId}`,
-    'メンバー：',
-    entry.members,
-    '',
-    '内容に誤りがある場合は、このメールに返信してお知らせください。',
-    '',
-    CONFIG.ORGANIZER_NAME,
-  ].join('\n');
-  return sendMail_(entry, subject, body);
-}
-
-/** 重複のお知らせメールを送る。結果（'送信済' / '送信失敗'）を返す。 */
-function sendDuplicateMail_(entry, duplicate) {
-  const subject = `【${CONFIG.TOURNAMENT_NAME}】エントリーが重複しています（${entry.id}）`;
-  const body = [
-    `${entry.leaderName} 様`,
-    '',
-    `${CONFIG.TOURNAMENT_NAME} へのエントリーを送信いただきましたが、`,
-    `すでに受け付けているエントリー（受付番号：${duplicate.id}）と${duplicate.reason}が同じため、`,
-    '今回の送信は「重複」として扱いました。',
-    '',
-    `今回の受付番号：${entry.id}`,
-    `チーム名：${entry.teamName}`,
-    '',
-    '内容を変更したい場合や、別のチームとしてエントリーしたい場合は、このメールに返信してお知らせください。',
-    '',
-    CONFIG.ORGANIZER_NAME,
-  ].join('\n');
-  return sendMail_(entry, subject, body);
-}
-
-/** メールを送り、結果（'送信済' / '送信失敗'）を返す。 */
-function sendMail_(entry, subject, body) {
-  try {
-    MailApp.sendEmail(entry.email, subject, body, { name: CONFIG.ORGANIZER_NAME });
-    return '送信済';
-  } catch (err) {
-    console.error(`メールの送信に失敗しました（${entry.id}）: ${err}`);
-    return '送信失敗';
-  }
 }
 
 /**

@@ -3,6 +3,7 @@
  *   1. エントリー用の Google フォームを作り、回答先をこのスプレッドシートにする
  *   2. 「エントリー一覧」シートを用意する
  *   3. フォーム送信時に onEntrySubmit() が動くトリガーを登録する
+ *   4. 締め切り日時にフォームの受付を止めるトリガーを登録する（scheduleDeadline）
  */
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -24,6 +25,7 @@ function setup() {
 
   prepareEntrySheet_(ss);
   installSubmitTrigger_(ss);
+  scheduleDeadline();
 
   console.log('回答用URL（参加者に配る）: ' + form.getPublishedUrl());
   console.log('編集用URL（運営用）: ' + form.getEditUrl());
