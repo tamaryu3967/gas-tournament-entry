@@ -31,6 +31,9 @@ function scheduleDeadline() {
 function closeEntry() {
   getForm_().setAcceptingResponses(false);
   console.log('エントリーの受付を締め切りました。');
+
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.ENTRY_SHEET_NAME);
+  notifyClosed_(getEntryRows_(sheet));
 }
 
 /**

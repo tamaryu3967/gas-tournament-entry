@@ -15,9 +15,11 @@ function onEntrySubmit(e) {
   let row;
   let result;
   try {
-    // getValues() は2次元配列（行の配列）を返す。slice(1) で見出し行を除く
-    const rows = sheet.getDataRange().getValues().slice(1);
+    const rows = getEntryRows_(sheet);
     result = judgeEntry_(rows, entry);
+    // 今回の分も含めた受付済のチーム数（Discord 通知で使う）
+    result.acceptedCount =
+      countStatus_(rows, STATUS.ACCEPTED) + (result.status === STATUS.ACCEPTED ? 1 : 0);
     entry.id = nextEntryId_(sheet);
 
     sheet.appendRow([
@@ -43,6 +45,14 @@ function onEntrySubmit(e) {
   }
   const mailStatus = sendResultMail_(entry, result);
   sheet.getRange(row, ENTRY_HEADERS.indexOf('確認メール') + 1).setValue(mailStatus);
+
+  notifyEntry_(entry, result);
+}
+
+/** 「エントリー一覧」のデータ行を2次元配列（行の配列）で返す。 */
+function getEntryRows_(sheet) {
+  // getValues() は見出し行も含むので、slice(1) で1行目を除く
+  return sheet.getDataRange().getValues().slice(1);
 }
 
 /**
