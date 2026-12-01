@@ -19,6 +19,12 @@ const CONFIG = {
   },
 };
 
+// 「状態」列に入る値
+const STATUS = {
+  ACCEPTED: '受付済',
+  DUPLICATE: '重複',
+};
+
 // 「エントリー一覧」シートの見出し（列の並び順）
 const ENTRY_HEADERS = [
   '受付番号',
